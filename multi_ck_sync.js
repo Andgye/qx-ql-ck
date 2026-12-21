@@ -386,24 +386,10 @@ async function syncToQinglong(cred) {
 
       var aliveTag = "";
       if (cred.envName === "JD_COOKIE") {
-        if (cred.value.indexOf("pt_key=app_open") !== -1) {
-          var appOpenKey = "JD_APPOPEN_" + cred.idKey;
-          if (now - parseInt(pget(appOpenKey) || "0", 10) > 60) {
-            pset(appOpenKey, now);
-            $notify("京东临时 CK 已拦截（未上传）", cred.remarks, "app_open 临时凭证不可用，请用网页登录获取标准 CK");
-          }
-          continue;
-        }
         var alive = await checkJdAlive(cred.value);
-        if (alive === false) {
-          var badKey = "JD_BAD_" + cred.idKey;
-          if (now - parseInt(pget(badKey) || "0", 10) > 60) {
-            pset(badKey, now);
-            $notify("京东失效 CK 已拦截（1001 未上传）", cred.remarks, "请退出重登以获取有效 pt_key");
-          }
-          continue;
-        }
         if (alive === true) aliveTag = "（已验活有效）";
+        else if (cred.value.indexOf("pt_key=app_open") !== -1) aliveTag = "（app_open，已写入）";
+        else if (alive === false) aliveTag = "（已写入）";
       }
 
       var silent = !!(lastFp && lastFp === f);
