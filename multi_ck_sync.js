@@ -365,9 +365,8 @@ async function syncToQinglong(cred) {
 
     var lock = parseInt(pget(lockKey) || "0", 10);
     if (now - lock < LOCK_SEC) { finish(); return; }
-    pset(lockKey, now);
 
-    // 京东 pt_key 上报前先校验是否真实有效，避免拿旧的失效 CK 覆盖面板
+    // 京东 pt_key 上报前先校验是否真实有效；失效 CK 不加锁，防止抢占有效请求
     if (cred.envName === "JD_COOKIE") {
       var alive = await checkJdAlive(cred.value);
       if (alive === false) {
@@ -380,6 +379,8 @@ async function syncToQinglong(cred) {
         return;
       }
     }
+
+    pset(lockKey, now);
 
     var silent = !!(lastFp && lastFp === f);
     var res = await syncToQinglong(cred);
