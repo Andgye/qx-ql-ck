@@ -385,10 +385,12 @@ async function syncToQinglong(cred) {
       pset(lockKey, now);
 
       var aliveTag = "";
+      var isAliveBad = false;
       if (cred.envName === "JD_COOKIE") {
         var alive = await checkJdAlive(cred.value);
         if (alive === true) aliveTag = "（已验活有效）";
         else if (alive === false) {
+          isAliveBad = true;
           aliveTag = cred.value.indexOf("pt_key=app_open") !== -1
             ? "（app_open临时CK，京东接口返回1001）"
             : "（验活返回1001，已一并写入）";
@@ -398,7 +400,7 @@ async function syncToQinglong(cred) {
       var silent = !!(lastFp && lastFp === f);
       var res = await syncToQinglong(cred);
       if (res && res.msg) {
-        if (!res.isFallback || !has5700Cfg) {
+        if ((!res.isFallback || !has5700Cfg) && !isAliveBad) {
           pset(okKey, f);
           pset(tsKey, nowSec());
         }
