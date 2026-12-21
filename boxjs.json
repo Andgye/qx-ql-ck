@@ -8,8 +8,29 @@
     {
       "id": "ql_5701_config",
       "name": "青龙 5701 连接配置",
-      "keys": ["ql_url", "ql_client_id", "ql_client_secret"],
+      "keys": ["ql_jd_url", "ql_jd_client_id", "ql_jd_client_secret", "ql_url", "ql_client_id", "ql_client_secret"],
       "settings": [
+        {
+          "id": "ql_jd_url",
+          "name": "京东主青龙地址 (5700)",
+          "val": "http://192.168.110.20:5700",
+          "type": "text",
+          "desc": "京东 CK 优先传此面板；留空 Client ID/Secret 或此面板异常时自动兜底到 5701"
+        },
+        {
+          "id": "ql_jd_client_id",
+          "name": "5700 Client ID (京东专用)",
+          "val": "",
+          "type": "text",
+          "desc": "5700 青龙面板 -> 系统设置 -> 应用设置"
+        },
+        {
+          "id": "ql_jd_client_secret",
+          "name": "5700 Client Secret (京东专用)",
+          "val": "",
+          "type": "text",
+          "desc": "5700 青龙面板 -> 系统设置 -> 应用设置"
+        },
         {
           "id": "ql_url",
           "name": "青龙面板地址",

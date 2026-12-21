@@ -1,14 +1,18 @@
 /**
  * Quantumult X 多 APP Cookie 精准捕获 & 直传青龙 5701 脚本
- * 支持：京东 / 拼多多 / 美团 / 饿了么 / 淘宝天猫 / 抖音 / 快手
+ * 支持：京东（主传 5700，异常兜底 5701） / 拼多多 / 美团 / 饿了么 / 淘宝天猫 / 抖音 / 快手（直传 5701）
  *
  * 配置方式（推荐通过本仓库 boxjs.json 在 BoxJs 中可视化填写）：
- *   - ql_url           默认 http://192.168.110.20:5701
- *   - ql_client_id     青龙「系统设置 -> 应用设置」Client ID
- *   - ql_client_secret 青龙「系统设置 -> 应用设置」Client Secret
+ *   - ql_jd_url           京东主青龙，默认 http://192.168.110.20:5700
+ *   - ql_jd_client_id     5700 青龙 Client ID（留空则自动用 5701）
+ *   - ql_jd_client_secret 5700 青龙 Client Secret
+ *   - ql_url              其他 APP 青龙，默认 http://192.168.110.20:5701
+ *   - ql_client_id        5701 青龙 Client ID
+ *   - ql_client_secret    5701 青龙 Client Secret
  */
 
 const DEFAULT_QL_URL = "http://192.168.110.20:5701";
+const DEFAULT_JD_QL_URL = "http://192.168.110.20:5700";
 const RECHECK_HOURS = 24;
 const LOCK_SEC = 30;
 
@@ -189,36 +193,28 @@ function extractCredential(url, reqHdrs, respHdrs) {
   return null;
 }
 
-async function syncToQinglong(cred) {
-  var qlUrl = (pget("ql_url") || DEFAULT_QL_URL).replace(/\/+$/, "");
-  var clientId = pget("ql_client_id");
-  var clientSecret = pget("ql_client_secret");
+async function pushToTarget(cred, qlUrl, clientId, clientSecret) {
+  qlUrl = qlUrl.replace(/\/+$/, "");
+  var cacheKey = fp(qlUrl + "_" + clientId);
 
-  if (!clientId || !clientSecret) {
-    var warnKey = "QL_CFG_WARN";
-    var now = nowSec();
-    if (now - parseInt(pget(warnKey) || "0", 10) > 600) {
-      pset(warnKey, now);
-      $notify(cred.app + " CK 已捕获，未配置青龙凭证", "请在 BoxJs 填写 ql_client_id / ql_client_secret", "目标面板：" + qlUrl);
-    }
-    return;
-  }
-
-  // 1. 获取青龙 OpenAPI Token（缓存 1 小时）
-  var token = pget("ql_token_cache");
-  var tokenTs = parseInt(pget("ql_token_ts") || "0", 10);
+  // 1. 获取青龙 OpenAPI Token（按实例独立缓存 1 小时）
+  var token = pget("ql_token_" + cacheKey);
+  var tokenTs = parseInt(pget("ql_tokents_" + cacheKey) || "0", 10);
   if (!token || nowSec() - tokenTs > 3600) {
     var authRes = await httpReq({
       url: qlUrl + "/open/auth/token?client_id=" + encodeURIComponent(clientId) + "&client_secret=" + encodeURIComponent(clientSecret),
       method: "GET"
     });
+    if (authRes.status >= 500) {
+      throw new Error(qlUrl + " 服务异常 HTTP " + authRes.status);
+    }
     var authJson = JSON.parse(authRes.body || "{}");
     if (!authJson.data || !authJson.data.token) {
       throw new Error("青龙鉴权失败: " + (authJson.message || authRes.status));
     }
     token = authJson.data.token;
-    pset("ql_token_cache", token);
-    pset("ql_token_ts", nowSec());
+    pset("ql_token_" + cacheKey, token);
+    pset("ql_tokents_" + cacheKey, nowSec());
   }
 
   var apiHeaders = {
@@ -232,6 +228,9 @@ async function syncToQinglong(cred) {
     method: "GET",
     headers: apiHeaders
   });
+  if (listRes.status >= 500) {
+    throw new Error(qlUrl + " 查询失败 HTTP " + listRes.status);
+  }
   var listJson = JSON.parse(listRes.body || "{}");
   var envs = listJson.data || [];
 
@@ -244,12 +243,13 @@ async function syncToQinglong(cred) {
   }
 
   if (target) {
-    await httpReq({
+    var putRes = await httpReq({
       url: qlUrl + "/open/envs",
       method: "PUT",
       headers: apiHeaders,
       body: JSON.stringify({ id: target.id, name: cred.envName, value: cred.value, remarks: cred.remarks })
     });
+    if (putRes.status >= 400) throw new Error("更新失败 HTTP " + putRes.status);
     if (target.status !== 0) {
       await httpReq({
         url: qlUrl + "/open/envs/enable",
@@ -258,16 +258,55 @@ async function syncToQinglong(cred) {
         body: JSON.stringify([target.id])
       });
     }
-    return "已更新 " + cred.envName;
+    return { target: qlUrl, msg: "已更新 " + cred.envName };
   } else {
-    await httpReq({
+    var postRes = await httpReq({
       url: qlUrl + "/open/envs",
       method: "POST",
       headers: apiHeaders,
       body: JSON.stringify([{ name: cred.envName, value: cred.value, remarks: cred.remarks }])
     });
-    return "已新增 " + cred.envName;
+    if (postRes.status >= 400) throw new Error("新增失败 HTTP " + postRes.status);
+    return { target: qlUrl, msg: "已新增 " + cred.envName };
   }
+}
+
+async function syncToQinglong(cred) {
+  var qlUrl5701 = (pget("ql_url") || DEFAULT_QL_URL).replace(/\/+$/, "");
+  var cid5701 = pget("ql_client_id");
+  var csec5701 = pget("ql_client_secret");
+
+  // 京东优先走 5700；未配置 5700 凭证或 5700 异常时，自动兜底到 5701
+  if (cred.envName === "JD_COOKIE") {
+    var jdUrl = (pget("ql_jd_url") || DEFAULT_JD_QL_URL).replace(/\/+$/, "");
+    var jdCid = pget("ql_jd_client_id");
+    var jdCsec = pget("ql_jd_client_secret");
+    if (jdCid && jdCsec) {
+      try {
+        var r5700 = await pushToTarget(cred, jdUrl, jdCid, jdCsec);
+        return { portLabel: "5700", msg: r5700.msg };
+      } catch (err5700) {
+        if (cid5701 && csec5701) {
+          var rFallback = await pushToTarget(cred, qlUrl5701, cid5701, csec5701);
+          return { portLabel: "5701(5700异常兜底)", msg: rFallback.msg + " | 5700原因: " + String(err5700.message || err5700).slice(0, 40) };
+        }
+        throw err5700;
+      }
+    }
+  }
+
+  if (!cid5701 || !csec5701) {
+    var warnKey = "QL_CFG_WARN";
+    var now = nowSec();
+    if (now - parseInt(pget(warnKey) || "0", 10) > 600) {
+      pset(warnKey, now);
+      $notify(cred.app + " CK 已捕获，未配置青龙凭证", "请在 BoxJs 填写对应青龙 Client ID / Secret", "目标面板：" + (cred.envName === "JD_COOKIE" ? DEFAULT_JD_QL_URL : qlUrl5701));
+    }
+    return null;
+  }
+
+  var r5701 = await pushToTarget(cred, qlUrl5701, cid5701, csec5701);
+  return { portLabel: "5701", msg: r5701.msg };
 }
 
 (async function main() {
@@ -295,12 +334,12 @@ async function syncToQinglong(cred) {
     pset(lockKey, now);
 
     var silent = !!(lastFp && lastFp === f);
-    var actionMsg = await syncToQinglong(cred);
-    if (actionMsg) {
+    var res = await syncToQinglong(cred);
+    if (res && res.msg) {
       pset(okKey, f);
       pset(tsKey, nowSec());
       if (!silent) {
-        $notify(cred.app + " CK → 青龙 5701", "✅ " + actionMsg, cred.remarks);
+        $notify(cred.app + " CK → 青龙 " + res.portLabel, "✅ " + res.msg, cred.remarks);
       }
     }
   } catch (e) {
