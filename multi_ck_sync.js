@@ -72,7 +72,7 @@ function extractCredential(url, reqHdrs, respHdrs) {
   var setCookie = getHeader(respHdrs, "Set-Cookie");
   var allCookie = [reqCookie, setCookie].filter(Boolean).join("; ");
 
-  // 1. 京东（忽略含 Max-Age=0 的注销响应）
+  // 1. 京东（忽略含 Max-Age=0 的注销响应；同时支持 pt_key 和 wskey）
   if (/\.jd\.com\//i.test(url)) {
     if (setCookie && /pt_key=;\s*|Max-Age=0/i.test(setCookie) && !reqCookie.includes("pt_key=")) {
       return null;
@@ -85,6 +85,16 @@ function extractCredential(url, reqHdrs, respHdrs) {
         envName: "JD_COOKIE",
         idKey: pm[1],
         value: "pt_key=" + km[1] + ";pt_pin=" + pm[1] + ";",
+        remarks: "QX-" + decodeURIComponent(pm[1])
+      };
+    }
+    var wm = allCookie.match(/(?:^|;\s*)wskey=([^;\s]+)/);
+    if (wm && pm && wm[1].length > 15 && wm[1] !== "null") {
+      return {
+        app: "京东wskey",
+        envName: "JD_WSCK",
+        idKey: pm[1],
+        value: "pin=" + pm[1] + ";wskey=" + wm[1] + ";",
         remarks: "QX-" + decodeURIComponent(pm[1])
       };
     }
@@ -271,24 +281,44 @@ async function pushToTarget(cred, qlUrl, clientId, clientSecret) {
   }
 }
 
+async function checkJdAlive(ck) {
+  try {
+    var r = await httpReq({
+      url: "https://me-api.jd.com/user_new/info/GetJDUserInfoUnion",
+      method: "GET",
+      headers: {
+        "Cookie": ck,
+        "Referer": "https://home.m.jd.com/myJd/newhome.action",
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"
+      }
+    });
+    var j = JSON.parse(r.body || "{}");
+    if (String(j.retcode) === "0") return true;
+    if (String(j.retcode) === "1001") return false;
+    return null;
+  } catch (e) {
+    return null;
+  }
+}
+
 async function syncToQinglong(cred) {
   var qlUrl5701 = (pget("ql_url") || DEFAULT_QL_URL).replace(/\/+$/, "");
   var cid5701 = pget("ql_client_id");
   var csec5701 = pget("ql_client_secret");
 
   // 京东优先走 5700；未配置 5700 凭证或 5700 异常时，自动兜底到 5701
-  if (cred.envName === "JD_COOKIE") {
+  if (cred.envName === "JD_COOKIE" || cred.envName === "JD_WSCK") {
     var jdUrl = (pget("ql_jd_url") || DEFAULT_JD_QL_URL).replace(/\/+$/, "");
     var jdCid = pget("ql_jd_client_id");
     var jdCsec = pget("ql_jd_client_secret");
     if (jdCid && jdCsec) {
       try {
         var r5700 = await pushToTarget(cred, jdUrl, jdCid, jdCsec);
-        return { portLabel: "5700", msg: r5700.msg };
+        return { portLabel: "5700", isFallback: false, msg: r5700.msg };
       } catch (err5700) {
         if (cid5701 && csec5701) {
           var rFallback = await pushToTarget(cred, qlUrl5701, cid5701, csec5701);
-          return { portLabel: "5701(5700异常兜底)", msg: rFallback.msg + " | 5700原因: " + String(err5700.message || err5700).slice(0, 40) };
+          return { portLabel: "5701(5700异常兜底)", isFallback: true, msg: rFallback.msg + " | 5700原因: " + String(err5700.message || err5700).slice(0, 40) };
         }
         throw err5700;
       }
@@ -300,13 +330,13 @@ async function syncToQinglong(cred) {
     var now = nowSec();
     if (now - parseInt(pget(warnKey) || "0", 10) > 600) {
       pset(warnKey, now);
-      $notify(cred.app + " CK 已捕获，未配置青龙凭证", "请在 BoxJs 填写对应青龙 Client ID / Secret", "目标面板：" + (cred.envName === "JD_COOKIE" ? DEFAULT_JD_QL_URL : qlUrl5701));
+      $notify(cred.app + " CK 已捕获，未配置青龙凭证", "请在 BoxJs 填写对应青龙 Client ID / Secret", "目标面板：" + (cred.envName === "JD_COOKIE" || cred.envName === "JD_WSCK" ? DEFAULT_JD_QL_URL : qlUrl5701));
     }
     return null;
   }
 
   var r5701 = await pushToTarget(cred, qlUrl5701, cid5701, csec5701);
-  return { portLabel: "5701", msg: r5701.msg };
+  return { portLabel: "5701", isFallback: (cred.envName === "JD_COOKIE" || cred.envName === "JD_WSCK"), msg: r5701.msg };
 }
 
 (async function main() {
@@ -317,9 +347,13 @@ async function syncToQinglong(cred) {
     if (!cred) { finish(); return; }
 
     var f = fp(cred.value);
-    var okKey = "CK_OK_" + cred.envName + "_" + cred.idKey;
-    var tsKey = "CK_TS_" + cred.envName + "_" + cred.idKey;
-    var lockKey = "CK_LOCK_" + cred.envName + "_" + cred.idKey;
+    var isJd = (cred.envName === "JD_COOKIE" || cred.envName === "JD_WSCK");
+    var has5700Cfg = !!(pget("ql_jd_client_id") && pget("ql_jd_client_secret"));
+    var targetTag = (isJd && has5700Cfg) ? "5700" : "5701";
+
+    var okKey = "CK_OK_" + targetTag + "_" + cred.envName + "_" + cred.idKey;
+    var tsKey = "CK_TS_" + targetTag + "_" + cred.envName + "_" + cred.idKey;
+    var lockKey = "CK_LOCK_" + targetTag + "_" + cred.envName + "_" + cred.idKey;
     var now = nowSec();
 
     var lastFp = pget(okKey);
@@ -333,11 +367,23 @@ async function syncToQinglong(cred) {
     if (now - lock < LOCK_SEC) { finish(); return; }
     pset(lockKey, now);
 
+    // 京东 pt_key 上报前先校验是否真实有效，避免拿旧的失效 CK 覆盖面板
+    if (cred.envName === "JD_COOKIE") {
+      var alive = await checkJdAlive(cred.value);
+      if (alive === false) {
+        finish();
+        return;
+      }
+    }
+
     var silent = !!(lastFp && lastFp === f);
     var res = await syncToQinglong(cred);
     if (res && res.msg) {
-      pset(okKey, f);
-      pset(tsKey, nowSec());
+      // 仅当未发生兜底时才记为目标实例已完成；兜底写入不锁死主实例
+      if (!res.isFallback || !has5700Cfg) {
+        pset(okKey, f);
+        pset(tsKey, nowSec());
+      }
       if (!silent) {
         $notify(cred.app + " CK → 青龙 " + res.portLabel, "✅ " + res.msg, cred.remarks);
       }
