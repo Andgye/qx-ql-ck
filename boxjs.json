@@ -7,7 +7,13 @@
   "apps": [
     {
       "id": "ql_5701_config",
-      "name": "青龙 5701 连接配置",
+      "name": "青龙 5700 / 5701 连接配置",
+      "author": "@Andgye",
+      "repo": "https://github.com/Andgye/qx-ql-ck",
+      "icons": [
+        "https://raw.githubusercontent.com/Orz-3/mini/master/Alpha/jd.png",
+        "https://raw.githubusercontent.com/Orz-3/mini/master/Color/jd.png"
+      ],
       "keys": ["ql_jd_url", "ql_jd_client_id", "ql_jd_client_secret", "ql_url", "ql_client_id", "ql_client_secret"],
       "settings": [
         {
