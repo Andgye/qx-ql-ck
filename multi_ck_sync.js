@@ -67,11 +67,12 @@ function httpReq(opts) {
   });
 }
 
-function pickLastMatch(str, key) {
+function pickLastMatch(str, key, minLen) {
   var re = new RegExp("(?:^|;\\s*)" + key + "=([^;,\\s]+)", "g");
   var m, best = "";
+  var min = minLen || 1;
   while ((m = re.exec(str)) !== null) {
-    if (m[1] && m[1].length > 15 && m[1] !== "null" && m[1] !== "undefined" && m[1] !== "deleted") {
+    if (m[1] && m[1].length >= min && m[1] !== "null" && m[1] !== "undefined" && m[1] !== "deleted") {
       best = m[1];
     }
   }
@@ -90,9 +91,9 @@ function extractCredential(url, reqHdrs, respHdrs) {
       return [];
     }
     var creds = [];
-    var ptKey = pickLastMatch(allCookie, "pt_key") || (url.match(/[?&]pt_key=([^&;\s]+)/) || [])[1] || "";
-    var ptPin = pickLastMatch(allCookie, "pt_pin") || (url.match(/[?&]pt_pin=([^&;\s]+)/) || [])[1] || "";
-    var wsKey = pickLastMatch(allCookie, "wskey");
+    var ptKey = pickLastMatch(allCookie, "pt_key", 16) || (url.match(/[?&]pt_key=([^&;\s]+)/) || [])[1] || "";
+    var ptPin = pickLastMatch(allCookie, "pt_pin", 1) || (url.match(/[?&]pt_pin=([^&;\s]+)/) || [])[1] || "";
+    var wsKey = pickLastMatch(allCookie, "wskey", 16);
     if (ptKey.length > 15 && ptPin) {
       creds.push({
         app: "京东",
