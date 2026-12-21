@@ -67,9 +67,21 @@ function httpReq(opts) {
   });
 }
 
+function pickLastMatch(str, key) {
+  var re = new RegExp("(?:^|;\\s*)" + key + "=([^;,\\s]+)", "g");
+  var m, best = "";
+  while ((m = re.exec(str)) !== null) {
+    if (m[1] && m[1].length > 15 && m[1] !== "null" && m[1] !== "undefined" && m[1] !== "deleted") {
+      best = m[1];
+    }
+  }
+  return best;
+}
+
 function extractCredential(url, reqHdrs, respHdrs) {
   var reqCookie = getHeader(reqHdrs, "Cookie");
   var setCookie = getHeader(respHdrs, "Set-Cookie");
+  // 把 Set-Cookie 放前面，且下面优先取有效值，确保新登录下发的 Cookie 不会被旧 reqCookie 遮蔽
   var allCookie = [reqCookie, setCookie].filter(Boolean).join("; ");
 
   // 1. 京东（忽略含 Max-Age=0 的注销响应；同时提取 pt_key 和 wskey，互不遮蔽）
@@ -78,25 +90,25 @@ function extractCredential(url, reqHdrs, respHdrs) {
       return [];
     }
     var creds = [];
-    var km = allCookie.match(/(?:^|;\s*)pt_key=([^;,\s]+)/) || url.match(/[?&]pt_key=([^&;\s]+)/);
-    var pm = allCookie.match(/(?:^|;\s*)pt_pin=([^;,\s]+)/) || url.match(/[?&]pt_pin=([^&;\s]+)/);
-    var wm = allCookie.match(/(?:^|;\s*)wskey=([^;,\s]+)/);
-    if (km && pm && km[1].length > 15 && km[1] !== "null") {
+    var ptKey = pickLastMatch(allCookie, "pt_key") || (url.match(/[?&]pt_key=([^&;\s]+)/) || [])[1] || "";
+    var ptPin = pickLastMatch(allCookie, "pt_pin") || (url.match(/[?&]pt_pin=([^&;\s]+)/) || [])[1] || "";
+    var wsKey = pickLastMatch(allCookie, "wskey");
+    if (ptKey.length > 15 && ptPin) {
       creds.push({
         app: "京东",
         envName: "JD_COOKIE",
-        idKey: pm[1],
-        value: "pt_key=" + km[1] + ";pt_pin=" + pm[1] + ";",
-        remarks: "QX-" + decodeURIComponent(pm[1])
+        idKey: ptPin,
+        value: "pt_key=" + ptKey + ";pt_pin=" + ptPin + ";",
+        remarks: "QX-" + decodeURIComponent(ptPin)
       });
     }
-    if (wm && pm && wm[1].length > 15 && wm[1] !== "null") {
+    if (wsKey.length > 15 && ptPin) {
       creds.push({
         app: "京东wskey",
         envName: "JD_WSCK",
-        idKey: pm[1],
-        value: "pin=" + pm[1] + ";wskey=" + wm[1] + ";",
-        remarks: "QX-" + decodeURIComponent(pm[1])
+        idKey: ptPin,
+        value: "pin=" + ptPin + ";wskey=" + wsKey + ";",
+        remarks: "QX-" + decodeURIComponent(ptPin)
       });
     }
     return creds;
@@ -359,7 +371,7 @@ async function syncToQinglong(cred) {
 
       var okKey = "CK_OK_" + targetTag + "_" + cred.envName + "_" + cred.idKey;
       var tsKey = "CK_TS_" + targetTag + "_" + cred.envName + "_" + cred.idKey;
-      var lockKey = "CK_LOCK_" + targetTag + "_" + cred.envName + "_" + cred.idKey;
+      var lockKey = "CK_LOCK_" + targetTag + "_" + cred.envName + "_" + cred.idKey + "_" + f;
 
       var lastFp = pget(okKey);
       var lastTs = parseInt(pget(tsKey) || "0", 10);
