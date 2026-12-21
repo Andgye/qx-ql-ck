@@ -1,0 +1,37 @@
+{
+  "id": "qx.ql.multick",
+  "name": "多 APP CK 直传青龙 5701",
+  "author": "@custom",
+  "icon": "https://raw.githubusercontent.com/Orz-3/mini/master/Color/jd.png",
+  "repo": "https://github.com/Andgye/qx-ql-ck",
+  "apps": [
+    {
+      "id": "ql_5701_config",
+      "name": "青龙 5701 连接配置",
+      "keys": ["ql_url", "ql_client_id", "ql_client_secret"],
+      "settings": [
+        {
+          "id": "ql_url",
+          "name": "青龙面板地址",
+          "val": "http://192.168.110.20:5701",
+          "type": "text",
+          "desc": "不要带末尾斜杠，例如 http://192.168.110.20:5701"
+        },
+        {
+          "id": "ql_client_id",
+          "name": "Client ID",
+          "val": "",
+          "type": "text",
+          "desc": "青龙面板 -> 系统设置 -> 应用设置"
+        },
+        {
+          "id": "ql_client_secret",
+          "name": "Client Secret",
+          "val": "",
+          "type": "text",
+          "desc": "青龙面板 -> 系统设置 -> 应用设置"
+        }
+      ]
+    }
+  ]
+}
