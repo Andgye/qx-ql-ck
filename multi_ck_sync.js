@@ -385,22 +385,31 @@ async function syncToQinglong(cred) {
       pset(lockKey, now);
 
       var aliveTag = "";
-      var isAliveBad = false;
       if (cred.envName === "JD_COOKIE") {
-        var alive = await checkJdAlive(cred.value);
-        if (alive === true) aliveTag = "（已验活有效）";
-        else if (alive === false) {
-          isAliveBad = true;
-          aliveTag = cred.value.indexOf("pt_key=app_open") !== -1
-            ? "（app_open临时CK，京东接口返回1001）"
-            : "（验活返回1001，已一并写入）";
+        if (cred.value.indexOf("pt_key=app_open") !== -1) {
+          var appOpenKey = "JD_APPOPEN_" + cred.idKey;
+          if (now - parseInt(pget(appOpenKey) || "0", 10) > 60) {
+            pset(appOpenKey, now);
+            $notify("京东临时 CK 已拦截（未上传）", cred.remarks, "app_open 临时凭证不可用，请用网页登录获取标准 CK");
+          }
+          continue;
         }
+        var alive = await checkJdAlive(cred.value);
+        if (alive === false) {
+          var badKey = "JD_BAD_" + cred.idKey;
+          if (now - parseInt(pget(badKey) || "0", 10) > 60) {
+            pset(badKey, now);
+            $notify("京东失效 CK 已拦截（1001 未上传）", cred.remarks, "请退出重登以获取有效 pt_key");
+          }
+          continue;
+        }
+        if (alive === true) aliveTag = "（已验活有效）";
       }
 
       var silent = !!(lastFp && lastFp === f);
       var res = await syncToQinglong(cred);
       if (res && res.msg) {
-        if ((!res.isFallback || !has5700Cfg) && !isAliveBad) {
+        if (!res.isFallback || !has5700Cfg) {
           pset(okKey, f);
           pset(tsKey, nowSec());
         }
