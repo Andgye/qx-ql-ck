@@ -72,33 +72,34 @@ function extractCredential(url, reqHdrs, respHdrs) {
   var setCookie = getHeader(respHdrs, "Set-Cookie");
   var allCookie = [reqCookie, setCookie].filter(Boolean).join("; ");
 
-  // 1. 京东（忽略含 Max-Age=0 的注销响应；同时支持 pt_key 和 wskey）
+  // 1. 京东（忽略含 Max-Age=0 的注销响应；同时提取 pt_key 和 wskey，互不遮蔽）
   if (/\.jd\.com\//i.test(url)) {
     if (setCookie && /pt_key=;\s*|Max-Age=0/i.test(setCookie) && !reqCookie.includes("pt_key=")) {
-      return null;
+      return [];
     }
-    var km = allCookie.match(/(?:^|;\s*)pt_key=([^;\s]+)/) || url.match(/[?&]pt_key=([^&\s]+)/);
-    var pm = allCookie.match(/(?:^|;\s*)pt_pin=([^;\s]+)/) || url.match(/[?&]pt_pin=([^&\s]+)/);
+    var creds = [];
+    var km = allCookie.match(/(?:^|;\s*)pt_key=([^;,\s]+)/) || url.match(/[?&]pt_key=([^&;\s]+)/);
+    var pm = allCookie.match(/(?:^|;\s*)pt_pin=([^;,\s]+)/) || url.match(/[?&]pt_pin=([^&;\s]+)/);
+    var wm = allCookie.match(/(?:^|;\s*)wskey=([^;,\s]+)/);
     if (km && pm && km[1].length > 15 && km[1] !== "null") {
-      return {
+      creds.push({
         app: "京东",
         envName: "JD_COOKIE",
         idKey: pm[1],
         value: "pt_key=" + km[1] + ";pt_pin=" + pm[1] + ";",
         remarks: "QX-" + decodeURIComponent(pm[1])
-      };
+      });
     }
-    var wm = allCookie.match(/(?:^|;\s*)wskey=([^;\s]+)/);
     if (wm && pm && wm[1].length > 15 && wm[1] !== "null") {
-      return {
+      creds.push({
         app: "京东wskey",
         envName: "JD_WSCK",
         idKey: pm[1],
         value: "pin=" + pm[1] + ";wskey=" + wm[1] + ";",
         remarks: "QX-" + decodeURIComponent(pm[1])
-      };
+      });
     }
-    return null;
+    return creds;
   }
 
   // 2. 拼多多
@@ -343,55 +344,50 @@ async function syncToQinglong(cred) {
   try {
     var req = (typeof $request !== "undefined" && $request) || {};
     var resp = (typeof $response !== "undefined" && $response) || {};
-    var cred = extractCredential(req.url || "", req.headers, resp.headers);
-    if (!cred) { finish(); return; }
+    var extracted = extractCredential(req.url || "", req.headers, resp.headers);
+    var list = Array.isArray(extracted) ? extracted : (extracted ? [extracted] : []);
+    if (!list.length) { finish(); return; }
 
-    var f = fp(cred.value);
-    var isJd = (cred.envName === "JD_COOKIE" || cred.envName === "JD_WSCK");
     var has5700Cfg = !!(pget("ql_jd_client_id") && pget("ql_jd_client_secret"));
-    var targetTag = (isJd && has5700Cfg) ? "5700" : "5701";
-
-    var okKey = "CK_OK_" + targetTag + "_" + cred.envName + "_" + cred.idKey;
-    var tsKey = "CK_TS_" + targetTag + "_" + cred.envName + "_" + cred.idKey;
-    var lockKey = "CK_LOCK_" + targetTag + "_" + cred.envName + "_" + cred.idKey;
     var now = nowSec();
 
-    var lastFp = pget(okKey);
-    var lastTs = parseInt(pget(tsKey) || "0", 10);
-    if (lastFp && lastFp === f && (!RECHECK_HOURS || now - lastTs < RECHECK_HOURS * 3600)) {
-      finish();
-      return;
-    }
+    for (var i = 0; i < list.length; i++) {
+      var cred = list[i];
+      var f = fp(cred.value);
+      var isJd = (cred.envName === "JD_COOKIE" || cred.envName === "JD_WSCK");
+      var targetTag = (isJd && has5700Cfg) ? "5700" : "5701";
 
-    var lock = parseInt(pget(lockKey) || "0", 10);
-    if (now - lock < LOCK_SEC) { finish(); return; }
+      var okKey = "CK_OK_" + targetTag + "_" + cred.envName + "_" + cred.idKey;
+      var tsKey = "CK_TS_" + targetTag + "_" + cred.envName + "_" + cred.idKey;
+      var lockKey = "CK_LOCK_" + targetTag + "_" + cred.envName + "_" + cred.idKey;
 
-    // 京东 pt_key 上报前先校验是否真实有效；失效 CK 不加锁，防止抢占有效请求
-    if (cred.envName === "JD_COOKIE") {
-      var alive = await checkJdAlive(cred.value);
-      if (alive === false) {
-        var badKey = "JD_BAD_" + cred.idKey;
-        if (now - parseInt(pget(badKey) || "0", 10) > 60) {
-          pset(badKey, now);
-          $notify("京东 CK 已抓到但已失效 (1001)", cred.remarks, "请到京东 App 退出重登以刷新 pt_key");
+      var lastFp = pget(okKey);
+      var lastTs = parseInt(pget(tsKey) || "0", 10);
+      if (lastFp && lastFp === f && (!RECHECK_HOURS || now - lastTs < RECHECK_HOURS * 3600)) {
+        continue;
+      }
+
+      var lock = parseInt(pget(lockKey) || "0", 10);
+      if (now - lock < LOCK_SEC) { continue; }
+      pset(lockKey, now);
+
+      var aliveTag = "";
+      if (cred.envName === "JD_COOKIE") {
+        var alive = await checkJdAlive(cred.value);
+        if (alive === true) aliveTag = "（已验活有效）";
+        else if (alive === false) aliveTag = "（验活返回1001，已一并写入）";
+      }
+
+      var silent = !!(lastFp && lastFp === f);
+      var res = await syncToQinglong(cred);
+      if (res && res.msg) {
+        if (!res.isFallback || !has5700Cfg) {
+          pset(okKey, f);
+          pset(tsKey, nowSec());
         }
-        finish();
-        return;
-      }
-    }
-
-    pset(lockKey, now);
-
-    var silent = !!(lastFp && lastFp === f);
-    var res = await syncToQinglong(cred);
-    if (res && res.msg) {
-      // 仅当未发生兜底时才记为目标实例已完成；兜底写入不锁死主实例
-      if (!res.isFallback || !has5700Cfg) {
-        pset(okKey, f);
-        pset(tsKey, nowSec());
-      }
-      if (!silent) {
-        $notify(cred.app + " CK → 青龙 " + res.portLabel, "✅ " + res.msg, cred.remarks);
+        if (!silent) {
+          $notify(cred.app + " CK → 青龙 " + res.portLabel, "✅ " + res.msg + aliveTag, cred.remarks);
+        }
       }
     }
   } catch (e) {
