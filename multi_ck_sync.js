@@ -371,6 +371,11 @@ async function syncToQinglong(cred) {
     if (cred.envName === "JD_COOKIE") {
       var alive = await checkJdAlive(cred.value);
       if (alive === false) {
+        var badKey = "JD_BAD_" + cred.idKey;
+        if (now - parseInt(pget(badKey) || "0", 10) > 60) {
+          pset(badKey, now);
+          $notify("京东 CK 已抓到但已失效 (1001)", cred.remarks, "请到京东 App 退出重登以刷新 pt_key");
+        }
         finish();
         return;
       }
